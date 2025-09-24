@@ -288,7 +288,7 @@ with st.sidebar:
         if st.button("➕ New Chat Session", type="primary", use_container_width=True, key="new_chat_main"):
             try:
                 new_session_id = chat_manager.create_new_session()
-                st.success(f"✅ Created new chat session")
+                st.success(f"Created new chat session")
                 st.rerun()
             except Exception as e:
                 st.error(f"Error creating session: {str(e)}")
@@ -331,7 +331,7 @@ with st.sidebar:
                             help=f"Switch to this chat session (Created: {session['last_updated'].strftime('%H:%M')})"
                         ):
                             chat_manager.switch_session(session["id"])
-                            st.success(f"✅ Switched to: {session['name']}")
+                            st.success(f" Switched to: {session['name']}")
                             st.rerun()
                     
                     with col2:
@@ -358,8 +358,8 @@ with st.sidebar:
                         st.markdown(f"""
                         <div class="session-meta">
                             <div class="session-stats">
-                                <span>💬 {session['message_count']} msgs</span>
-                                <span>🕒 {session['last_updated'].strftime('%H:%M')}</span>
+                                <span> {session['message_count']} msgs</span>
+                                <span> {session['last_updated'].strftime('%H:%M')}</span>
                             </div>
                             {'<span style="color: #28a745; font-weight: 600;">● Active</span>' if is_current else ''}
                         </div>
@@ -372,12 +372,12 @@ with st.sidebar:
         st.info("Please refresh the page to reset the session state.")
     
     # USP Information Section
-    st.markdown('<div class="sidebar-header">🚀 Features Overview</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sidebar-header">Features Overview</div>', unsafe_allow_html=True)
     
     # USP 1 Card
     st.markdown("""
     <div class="usp-card">
-        <div class="usp-title">🚨 USP 1: Proactive Triage</div>
+        <div class="usp-title"> USP 1: Proactive Triage</div>
         <div class="usp-description">
             Automated alert analysis that triggers immediately when high-severity security events occur, providing instant context and response recommendations.
         </div>
@@ -387,15 +387,36 @@ with st.sidebar:
     # USP 2 Card  
     st.markdown("""
     <div class="usp-card">
-        <div class="usp-title">🔍 USP 2: Glass Box Training</div>
+        <div class="usp-title"> USP 2: Glass Box Training</div>
         <div class="usp-description">
             Educational query generation with step-by-step explanations, helping analysts learn KQL, DSL, and security analysis techniques.
         </div>
     </div>
     """, unsafe_allow_html=True)
     
+     # USP 3 Card  
+    st.markdown("""
+    <div class="usp-card">
+        <div class="usp-title"> USP 3: Closed-Loop Wazuh Active Response</div>
+        <div class="usp-description">
+            Direct integration with Wazuh for real-time threat mitigation, allowing analysts to take immediate actions like blocking IPs or isolating hosts directly from the chat interface.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+     # USP 4 Card  
+    st.markdown("""
+    <div class="usp-card">
+        <div class="usp-title"> Conversational Dashboard Builder </div>
+        <div class="usp-description">
+            Analysts can create and save new Kibana visualizations conversationally, streamlining dashboard creation workflows.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+
     # Quick Stats Section
-    st.markdown('<div class="sidebar-header">📊 Session Stats</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sidebar-header">Session Stats</div>', unsafe_allow_html=True)
     
     try:
         if sessions:
@@ -414,15 +435,15 @@ with st.sidebar:
     
     # System Information
     st.markdown("---")
-    st.markdown('<div class="sidebar-header">ℹ️ System Info</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sidebar-header"> System Info</div>', unsafe_allow_html=True)
     
     current_time = datetime.now().strftime("%H:%M:%S")
     st.markdown(f"""
     <div style="font-size: 0.8rem; color: #6c757d;">
-        <div>🕒 Current Time: {current_time}</div>
-        <div>🤖 AI Model: Gemini Pro</div>
-        <div>🔄 Status: Ready</div>
-        <div>💾 Sessions: Auto-saved</div>
+        <div> Current Time: {current_time}</div>
+        <div> AI Model: Gemini Pro</div>
+        <div> Status: Ready</div>
+        <div>Sessions: Auto-saved</div>
     </div>
     """, unsafe_allow_html=True)
     
@@ -433,9 +454,9 @@ with st.sidebar:
         <div><strong>SIEM Assistant MVP v1.1</strong></div>
         <div>Built with Streamlit & Gemini AI</div>
         <div style="margin-top: 0.5rem;">
-            <span>🛡️ Secure</span> • 
-            <span>🚀 Fast</span> • 
-            <span>🎓 Educational</span>
+            <span>Secure</span> • 
+            <span>Fast</span> • 
+            <span> Educational</span>
         </div>
     </div>
     """, unsafe_allow_html=True)
@@ -449,12 +470,12 @@ try:
     chat_interface.render_chat()
     
     # Add quick action shortcuts at the bottom
-    with st.expander("⚡ Quick Actions & Shortcuts", expanded=False):
+    with st.expander(" Quick Actions & Shortcuts", expanded=False):
         col1, col2, col3, col4 = st.columns(4)
         
         with col1:
             st.markdown("""
-            **🚨 Alert Response**
+            **Alert Response**
             - High-severity simulation
             - Auto-triage analysis
             - Response recommendations
@@ -462,7 +483,7 @@ try:
         
         with col2:
             st.markdown("""
-            **🔍 Query Building**
+            **Query Building**
             - KQL & DSL generation
             - Step-by-step learning
             - Performance optimization
@@ -470,7 +491,7 @@ try:
         
         with col3:
             st.markdown("""
-            **📊 Log Analysis**
+            **Log Analysis**
             - Event correlation
             - Pattern detection
             - Anomaly identification
@@ -478,7 +499,7 @@ try:
         
         with col4:
             st.markdown("""
-            **🎓 Learning Mode**
+            **Learning Mode**
             - Beginner to expert levels
             - Interactive explanations
             - Best practice guidance
@@ -486,7 +507,7 @@ try:
     
     # Hidden debug information (only show in development)
     if os.getenv("DEBUG_MODE", "false").lower() == "true":
-        with st.expander("🔧 Debug Information", expanded=False):
+        with st.expander(" Debug Information", expanded=False):
             debug_info = {
                 "current_session": st.session_state.get('current_session_id', 'None'),
                 "total_sessions": len(st.session_state.get('chat_sessions', {})),
@@ -497,7 +518,7 @@ try:
             st.json(debug_info)
 
 except Exception as e:
-    st.error(f"🚨 Application Error: {str(e)}")
+    st.error(f" Application Error: {str(e)}")
     st.info("🔄 Please refresh the page or contact support if the issue persists.")
     
     # Error details for debugging
@@ -506,7 +527,7 @@ except Exception as e:
 
 # Optional: Add keyboard shortcuts hint
 st.markdown("""
-<div style="position: fixed; bottom: 10px; right: 10px; background: rgba(0,0,0,0.8); color: white; padding: 5px 10px; border-radius: 15px; font-size: 0.7rem; z-index: 1000;">
-    💡 Press Ctrl+Enter to send message
+<div style="position: fixed; bottom: 10px; middle: 10px; background: rgba(0,0,0,0.8); color: white; padding: 5px 10px; border-radius: 15px; font-size: 0.7rem; z-index: 1000;">
+    Press Ctrl+Enter to send message
 </div>
 """, unsafe_allow_html=True)

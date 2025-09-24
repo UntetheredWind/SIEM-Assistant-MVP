@@ -41,7 +41,7 @@ class ProactiveTriageAssistant:
         return self.gemini_client.generate_response("Analyze this alert", triage_context)
     
     def render_proactive_alert(self):
-        st.subheader("🚨 USP 1: Proactive Triage Assistant")
+        st.subheader("USP 1: Proactive Triage Assistant")
         
         if st.button("Simulate High-Severity Alert", type="primary"):
             alert = self.simulate_alert_trigger()
@@ -68,7 +68,7 @@ class ProactiveTriageAssistant:
                         st.rerun()
         
         if st.session_state.get('triage_complete', False):
-            st.success("✅ Automated triage complete!")
+            st.success("Automated triage complete!")
             st.write("**Triage Results:**")
             st.write(st.session_state.get('triage_results', ''))
             

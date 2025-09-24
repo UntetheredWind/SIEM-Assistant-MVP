@@ -24,7 +24,7 @@ class QueryExplainerEngine:
         return self.gemini_client.explain_query(query, query_type)
     
     def render_query_explainer(self):
-        st.subheader("🔍 USP 2: Glass Box Analyst Training Engine")
+        st.subheader("USP 2: Glass Box Analyst Training Engine")
         
         # Query type selector
         query_type = st.selectbox("Select Query Type:", ["KQL", "Elasticsearch DSL"])
