@@ -6,6 +6,26 @@ import os
 from dotenv import load_dotenv
 import logging
 
+# Add after imports
+st.sidebar.success("🆕 Check out our **Space Security Module** →")
+st.sidebar.info("💡 **USP Highlight:** Specialized for ISRO satellite operations with CCSDS protocol support")
+
+# Add mission context selector
+st.sidebar.divider()
+st.sidebar.subheader("🛰️ Mission Context")
+mission = st.sidebar.selectbox(
+    "Active Mission",
+    ["None", "Chandrayaan-4 🌙", "Gaganyaan-1 👨‍🚀", "GSAT-31 📡", "PSLV-C58 🚀"]
+)
+
+if mission != "None":
+    st.sidebar.success(f"**Monitoring:** {mission}")
+    phase = st.sidebar.select_slider(
+        "Mission Phase",
+        options=["Pre-Launch", "Launch", "LEOP", "Nominal Ops", "Maneuver"],
+        value="Nominal Ops"
+    )
+
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -953,15 +973,6 @@ Would you like me to execute any active response actions or provide additional a
         <div class="usp-title">USP 3: Closed-Loop Wazuh Active Response</div>
         <div class="usp-description">
             Direct integration with Wazuh for real-time threat mitigation, allowing analysts to take immediate actions like blocking IPs or isolating hosts directly from the chat interface.
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown("""
-    <div class="usp-card">
-        <div class="usp-title">Conversational Dashboard Builder</div>
-        <div class="usp-description">
-            Analysts can create and save new Kibana visualizations conversationally, streamlining dashboard creation workflows.
         </div>
     </div>
     """, unsafe_allow_html=True)

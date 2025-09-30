@@ -1,49 +1,109 @@
 import os
 import logging
+import streamlit as st
 from typing import Dict, List, Optional, Any
 from datetime import datetime, timedelta
 from elasticsearch import Elasticsearch
 from elasticsearch.exceptions import ConnectionError, RequestError, NotFoundError
+import random
+
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
 class SimpleElasticsearchClient:
-    """Enhanced Elasticsearch client for SIEM Assistant with advanced analytics"""
+    """Enhanced Elasticsearch client for SIEM Assistant with cloud support and mock fallback"""
     
-    def __init__(self, host: str = "http://localhost:9200"):
-        """Initialize simple Elasticsearch client"""
+    def __init__(self, host: str = None):
+        """Initialize Elasticsearch client with automatic cloud/local/mock detection"""
+        self.mock_mode = False
+        self.client = None
+        self.connected = False
+        
+        # Priority: Streamlit secrets > Environment variable > Parameter > Default
+        es_host = self._get_elasticsearch_host(host)
+        
         try:
-            self.client = Elasticsearch(host)
+            # Try to connect to Elasticsearch
+            self.client = Elasticsearch(
+                [es_host],
+                verify_certs=False,
+                request_timeout=10,
+                max_retries=2,
+                retry_on_timeout=True
+            )
+            
+            # Test connection
             self.connected = self.client.ping()
+            
             if self.connected:
-                logger.info("[SUCCESS] Connected to Elasticsearch")
-                # Get cluster info for logging
-                cluster_info = self.client.info()
-                logger.info(f"[INFO] Cluster: {cluster_info['cluster_name']}, Version: {cluster_info['version']['number']}")
+                logger.info(f"[SUCCESS] Connected to Elasticsearch at {es_host}")
+                try:
+                    cluster_info = self.client.info()
+                    logger.info(f"[INFO] Cluster: {cluster_info['cluster_name']}, Version: {cluster_info['version']['number']}")
+                except Exception as e:
+                    logger.warning(f"[WARNING] Could not get cluster info: {e}")
             else:
-                logger.error("[ERROR] Failed to connect to Elasticsearch")
+                logger.warning("[WARNING] Elasticsearch ping failed, switching to mock mode")
+                self.mock_mode = True
+                self.client = None
+                
         except Exception as e:
-            logger.error(f"[ERROR] Elasticsearch connection error: {e}")
-            self.connected = False
+            logger.warning(f"[WARNING] Elasticsearch connection failed: {e}. Using mock mode.")
+            self.mock_mode = True
             self.client = None
+    
+    def _get_elasticsearch_host(self, host_param: str = None) -> str:
+        """Get Elasticsearch host from multiple sources with priority"""
+        
+        # 1. Check Streamlit secrets (for cloud deployment)
+        try:
+            if hasattr(st, 'secrets') and 'ELASTICSEARCH_HOST' in st.secrets:
+                es_host = st.secrets['ELASTICSEARCH_HOST']
+                logger.info(f"Using Elasticsearch from Streamlit secrets: {es_host}")
+                return es_host
+        except Exception as e:
+            logger.debug(f"No Streamlit secrets found: {e}")
+        
+        # 2. Check environment variable
+        es_host = os.getenv("ELASTICSEARCH_HOST")
+        if es_host:
+            logger.info(f"Using Elasticsearch from environment: {es_host}")
+            return es_host
+        
+        # 3. Use parameter
+        if host_param:
+            logger.info(f"Using Elasticsearch from parameter: {host_param}")
+            return host_param
+        
+        # 4. Default to localhost
+        default_host = "http://localhost:9200"
+        logger.info(f"Using default Elasticsearch: {default_host}")
+        return default_host
     
     def test_connection(self) -> bool:
         """Test if Elasticsearch is available"""
+        if self.mock_mode:
+            return True  # Mock mode is always "connected"
+        
         try:
             return self.client.ping() if self.client else False
-        except:
+        except Exception as e:
+            logger.error(f"Connection test failed: {e}")
             return False
     
     def get_available_indices(self) -> List[str]:
         """Get list of available indices for security analysis"""
+        if self.mock_mode:
+            return ['security-events-sample', 'kibana_sample_data_logs']
+        
         try:
             if not self.connected:
                 return []
             
             indices = self.client.cat.indices(format="json")
-            # Filter for security-relevant indices
             security_patterns = [
                 "security-events", "kibana_sample_data_logs", "winlogbeat",
                 "auditbeat", "filebeat", "packetbeat", "siem-demo"
@@ -63,6 +123,9 @@ class SimpleElasticsearchClient:
     
     def execute_security_query(self, query_text: str, index: str = None) -> Dict[str, Any]:
         """Execute security query against available indices"""
+        if self.mock_mode:
+            return self._mock_security_query(query_text)
+        
         try:
             if not self.connected:
                 return {"success": False, "error": "Not connected to Elasticsearch", "results": []}
@@ -75,7 +138,6 @@ class SimpleElasticsearchClient:
                 elif "kibana_sample_data_logs" in available_indices:
                     index = "kibana_sample_data_logs"
                 else:
-                    # Try to find any available index
                     all_indices = [idx['index'] for idx in self.client.cat.indices(format="json")]
                     security_indices = [idx for idx in all_indices if any(pattern in idx for pattern in ["security", "log", "event"])]
                     if security_indices:
@@ -115,7 +177,6 @@ class SimpleElasticsearchClient:
         """Convert natural language to Elasticsearch query with index-specific optimizations"""
         query_lower = query_text.lower()
         
-        # Detect index type and adapt query accordingly
         if "kibana_sample_data_logs" in index:
             return self._build_kibana_logs_query(query_lower)
         else:
@@ -123,42 +184,31 @@ class SimpleElasticsearchClient:
     
     def _build_security_events_query(self, query_lower: str) -> Dict[str, Any]:
         """Build query for security-events-sample index"""
-        # Failed login queries
         if "failed login" in query_lower or "login fail" in query_lower:
             return {
                 "query": {"match": {"action": "login_failed"}},
                 "sort": [{"@timestamp": {"order": "desc"}}]
             }
-        
-        # Critical severity queries
         elif "critical" in query_lower and ("severity" in query_lower or "event" in query_lower):
             return {
                 "query": {"match": {"severity": "critical"}},
                 "sort": [{"@timestamp": {"order": "desc"}}]
             }
-        
-        # High severity queries
         elif "high" in query_lower and ("severity" in query_lower or "event" in query_lower):
             return {
                 "query": {"match": {"severity": "high"}},
                 "sort": [{"@timestamp": {"order": "desc"}}]
             }
-        
-        # Authentication events
         elif "authentication" in query_lower or "auth" in query_lower:
             return {
                 "query": {"match": {"event_type": "authentication"}},
                 "sort": [{"@timestamp": {"order": "desc"}}]
             }
-        
-        # Network events
         elif "network" in query_lower or "scan" in query_lower:
             return {
                 "query": {"match": {"event_type": "network"}},
                 "sort": [{"@timestamp": {"order": "desc"}}]
             }
-        
-        # Default: return all recent events
         else:
             return {
                 "query": {"match_all": {}},
@@ -167,7 +217,6 @@ class SimpleElasticsearchClient:
     
     def _build_kibana_logs_query(self, query_lower: str) -> Dict[str, Any]:
         """Build query for Kibana sample web logs"""
-        # Error/failure queries
         if "error" in query_lower or "fail" in query_lower or "404" in query_lower:
             return {
                 "query": {
@@ -181,8 +230,6 @@ class SimpleElasticsearchClient:
                 },
                 "sort": [{"timestamp": {"order": "desc"}}]
             }
-        
-        # Security-related queries
         elif "attack" in query_lower or "suspicious" in query_lower or "security" in query_lower:
             return {
                 "query": {
@@ -198,8 +245,6 @@ class SimpleElasticsearchClient:
                 },
                 "sort": [{"timestamp": {"order": "desc"}}]
             }
-        
-        # High traffic/unusual activity
         elif "traffic" in query_lower or "unusual" in query_lower or "top" in query_lower:
             return {
                 "query": {"match_all": {}},
@@ -213,8 +258,6 @@ class SimpleElasticsearchClient:
                     }
                 }
             }
-        
-        # Default: return recent logs
         else:
             return {
                 "query": {"match_all": {}},
@@ -240,16 +283,17 @@ class SimpleElasticsearchClient:
     
     def get_threat_intelligence_summary(self, index: str = None) -> Dict[str, Any]:
         """Get comprehensive threat intelligence summary"""
+        if self.mock_mode:
+            return self._mock_threat_intelligence()
+        
         try:
             if not self.connected:
                 return {"success": False, "error": "Not connected"}
             
-            # Use available index if not specified
             if not index:
                 available = self.get_available_indices()
                 index = available[0] if available else "security-events-sample"
             
-            # Build aggregation query based on index type
             if "kibana_sample_data_logs" in index:
                 threat_query = {
                     "size": 0,
@@ -280,7 +324,6 @@ class SimpleElasticsearchClient:
                     }
                 }
             else:
-                # Standard security events aggregation
                 threat_query = {
                     "size": 0,
                     "aggs": {
@@ -327,8 +370,10 @@ class SimpleElasticsearchClient:
     
     def search_by_mitre_attack(self, technique: str) -> Dict[str, Any]:
         """Search for events related to MITRE ATT&CK techniques"""
+        if self.mock_mode:
+            return self._mock_mitre_attack(technique)
+        
         try:
-            # MITRE ATT&CK technique mappings
             mitre_mapping = {
                 "t1110": {
                     "name": "Brute Force",
@@ -371,7 +416,6 @@ class SimpleElasticsearchClient:
             
             mapping = mitre_mapping[technique_lower]
             
-            # Determine best index for the query
             available_indices = self.get_available_indices()
             if technique_lower == "t1190" and "kibana_sample_data_logs" in available_indices:
                 index = "kibana_sample_data_logs"
@@ -401,6 +445,9 @@ class SimpleElasticsearchClient:
     
     def get_security_summary(self) -> Dict[str, Any]:
         """Get comprehensive security events summary across all indices"""
+        if self.mock_mode:
+            return self._mock_security_summary()
+        
         try:
             if not self.connected:
                 return {"success": False, "error": "Not connected"}
@@ -413,10 +460,8 @@ class SimpleElasticsearchClient:
             
             for index in available_indices:
                 try:
-                    # Get basic stats
                     doc_count = self.count_documents(index)
                     
-                    # Get recent activity
                     recent_query = {
                         "query": {
                             "range": {
@@ -462,6 +507,27 @@ class SimpleElasticsearchClient:
     
     def get_index_info(self) -> Dict[str, Any]:
         """Get comprehensive information about available indices"""
+        if self.mock_mode:
+            return {
+                "success": True,
+                "indices": [
+                    {
+                        "name": "security-events-sample",
+                        "docs_count": 15420,
+                        "store_size": "2.4mb",
+                        "health": "green",
+                        "status": "open"
+                    },
+                    {
+                        "name": "kibana_sample_data_logs",
+                        "docs_count": 14074,
+                        "store_size": "11.5mb",
+                        "health": "green",
+                        "status": "open"
+                    }
+                ]
+            }
+        
         try:
             if not self.connected:
                 return {"success": False, "error": "Not connected"}
@@ -471,7 +537,6 @@ class SimpleElasticsearchClient:
             
             for index in indices:
                 index_name = index['index']
-                # Focus on security-relevant indices
                 if any(pattern in index_name for pattern in ["security", "log", "event", "beat", "kibana_sample"]):
                     security_indices.append({
                         "name": index_name,
@@ -485,3 +550,134 @@ class SimpleElasticsearchClient:
             
         except Exception as e:
             return {"success": False, "error": str(e)}
+    
+    # ============= MOCK DATA METHODS =============
+    
+    def _mock_security_query(self, query_text: str) -> Dict[str, Any]:
+        """Generate mock security query results matching Kibana structure"""
+        mock_events = []
+        query_lower = query_text.lower()
+        
+        # Determine event type based on query
+        if "failed" in query_lower or "login" in query_lower:
+            event_types = ['authentication'] * 8 + ['intrusion'] * 2
+        elif "critical" in query_lower or "high" in query_lower:
+            event_types = ['malware'] * 5 + ['intrusion'] * 3 + ['authentication'] * 2
+        elif "network" in query_lower:
+            event_types = ['network'] * 7 + ['intrusion'] * 3
+        else:
+            event_types = ['authentication', 'network', 'malware', 'intrusion'] * 3
+        
+        for i in range(min(15, len(event_types))):
+            mock_events.append({
+                '@timestamp': (datetime.now() - timedelta(hours=random.randint(1, 168))).isoformat(),
+                'event_type': event_types[i],
+                'severity': random.choice(['low', 'medium', 'high', 'critical']),
+                'source_ip': f"192.168.{random.randint(1,10)}.{random.randint(1,254)}",
+                'username': random.choice(['admin', 'user1', 'service_account', 'guest', 'root']),
+                'action': random.choice(['blocked', 'allowed', 'detected', 'denied', 'login_failed']),
+                'description': f'Mock security event detected from automated system'
+            })
+        
+        return {
+            'success': True,
+            'index_used': 'security-events-sample (DEMO MODE)',
+            'query_type': self._get_query_type(query_text),
+            'total_hits': len(mock_events),
+            'results': mock_events,
+            'took': random.randint(2, 12)
+        }
+    
+    def _mock_threat_intelligence(self) -> Dict[str, Any]:
+        """Generate mock threat intelligence matching real structure"""
+        return {
+            'success': True,
+            'index_analyzed': 'security-events-sample (DEMO MODE)',
+            'total_events': 15420,
+            'threat_intelligence': {
+                'threat_landscape': {
+                    'buckets': [
+                        {'key': 'authentication', 'doc_count': 4850},
+                        {'key': 'intrusion', 'doc_count': 3920},
+                        {'key': 'malware', 'doc_count': 3250},
+                        {'key': 'network', 'doc_count': 2100},
+                        {'key': 'data_exfiltration', 'doc_count': 1300}
+                    ]
+                },
+                'severity_distribution': {
+                    'buckets': [
+                        {'key': 'low', 'doc_count': 5280},
+                        {'key': 'medium', 'doc_count': 6150},
+                        {'key': 'high', 'doc_count': 2840},
+                        {'key': 'critical', 'doc_count': 1150}
+                    ]
+                },
+                'failed_authentications': {
+                    'doc_count': 1245,
+                    'by_user': {
+                        'buckets': [
+                            {'key': 'admin', 'doc_count': 325},
+                            {'key': 'root', 'doc_count': 287},
+                            {'key': 'user1', 'doc_count': 198},
+                            {'key': 'service_account', 'doc_count': 245},
+                            {'key': 'guest', 'doc_count': 190}
+                        ]
+                    }
+                }
+            }
+        }
+    
+    def _mock_mitre_attack(self, technique: str) -> Dict[str, Any]:
+        """Generate mock MITRE ATT&CK results"""
+        technique_info = {
+            't1110': {'name': 'Brute Force', 'tactic': 'Credential Access', 'desc': 'Password guessing attacks'},
+            't1078': {'name': 'Valid Accounts', 'tactic': 'Defense Evasion', 'desc': 'Use of legitimate credentials'},
+            't1046': {'name': 'Network Scanning', 'tactic': 'Discovery', 'desc': 'Network reconnaissance'},
+            't1059': {'name': 'Command Execution', 'tactic': 'Execution', 'desc': 'Malicious script execution'},
+            't1190': {'name': 'Exploit Web App', 'tactic': 'Initial Access', 'desc': 'Web application attacks'}
+        }
+        
+        tech_key = technique.lower()
+        tech = technique_info.get(tech_key, {'name': 'Unknown', 'tactic': 'Unknown', 'desc': 'No data'})
+        
+        mock_events = []
+        for i in range(8):
+            mock_events.append({
+                '@timestamp': (datetime.now() - timedelta(hours=random.randint(1, 72))).isoformat(),
+                'severity': random.choice(['medium', 'high', 'critical']),
+                'source_ip': f"192.168.{random.randint(1,254)}.{random.randint(1,254)}",
+                'action': random.choice(['blocked', 'detected', 'allowed']),
+                'username': random.choice(['admin', 'user1', 'service_account']),
+                'mitre_technique': technique.upper(),
+                'description': f'{tech["name"]} attempt detected'
+            })
+        
+        return {
+            'success': True,
+            'mitre_technique': technique.upper(),
+            'technique_name': tech['name'],
+            'description': tech['desc'],
+            'tactic': tech['tactic'],
+            'index_searched': 'security-events-sample (DEMO MODE)',
+            'total_hits': len(mock_events),
+            'results': mock_events
+        }
+    
+    def _mock_security_summary(self) -> Dict[str, Any]:
+        """Generate mock security summary"""
+        return {
+            'success': True,
+            'total_indices': 2,
+            'indices_summary': {
+                'security-events-sample': {
+                    'status': 'active',
+                    'total_documents': 15420,
+                    'recent_24h': 1285
+                },
+                'kibana_sample_data_logs': {
+                    'status': 'active',
+                    'total_documents': 14074,
+                    'recent_24h': 1042
+                }
+            }
+        }
