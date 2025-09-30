@@ -2,363 +2,56 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import altair as alt
+import logging
+import os
+from datetime import datetime
 from utils.gemini_client import GeminiClient
 from utils.chat_manager import ChatManager
-from datetime import datetime, timedelta
 
-# Elasticsearch integration with proper error handling
+
+# Elasticsearch integration with error handling
 ELASTICSEARCH_AVAILABLE = False
 try:
-    # Try different import paths (case sensitivity fix)
     try:
         from integrations.elasticsearch_client import SimpleElasticsearchClient
     except ImportError:
         from Integrations.elasticsearch_client import SimpleElasticsearchClient
-    
+
     ELASTICSEARCH_AVAILABLE = True
-    print("[SUCCESS] Elasticsearch integration loaded")
 except ImportError as e:
     ELASTICSEARCH_AVAILABLE = False
-    print(f"[ERROR] Elasticsearch integration not available: {e}")
-    print("[INFO] Make sure 'elasticsearch' package is installed: pip install elasticsearch")
 except Exception as e:
     ELASTICSEARCH_AVAILABLE = False
-    print(f"[ERROR] Unexpected error loading Elasticsearch: {e}")
+
+
+# Setup logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
 
 class SIEMChatInterface:
     def __init__(self):
         self.gemini_client = GeminiClient()
         self.chat_manager = ChatManager()
-        
-        # Initialize Elasticsearch client with proper error handling
         self.es_client = None
+        
         if ELASTICSEARCH_AVAILABLE:
             try:
                 self.es_client = SimpleElasticsearchClient()
                 if self.es_client and self.es_client.test_connection():
-                    print("[SUCCESS] Elasticsearch client initialized and connected")
-                    # Get available indices info
-                    indices_info = self.es_client.get_index_info()
-                    if indices_info["success"]:
-                        print(f"[INFO] Found {len(indices_info['indices'])} security-relevant indices")
+                    logger.info("[SUCCESS] Elasticsearch client initialized.")
                 else:
-                    print("[WARNING] Elasticsearch client created but connection failed")
+                    logger.warning("[WARNING] Elasticsearch client created but connection failed.")
             except Exception as e:
-                print(f"[ERROR] Failed to initialize Elasticsearch client: {e}")
+                logger.error(f"[ERROR] Failed to initialize Elasticsearch client: {str(e)}")
                 self.es_client = None
-        
-        # init session keys for insight cards
+
         st.session_state.setdefault("insight_cards", None)
         st.session_state.setdefault("time_window_days", 7)
+        st.session_state.setdefault("pending_response", False)
 
-    def handle_elasticsearch_query(self, user_query: str) -> str:
-        """Enhanced query handler with advanced capabilities"""
-        # Check if Elasticsearch is available and connected
-        if not ELASTICSEARCH_AVAILABLE or not self.es_client:
-            return None
-        
-        if not self.es_client.test_connection():
-            return "Cannot connect to Elasticsearch. Please ensure it's running at http://localhost:9200"
-        
-        query_lower = user_query.lower()
-        
-        # MITRE ATT&CK queries
-        if "mitre" in query_lower or any(t in query_lower for t in ["t1110", "t1078", "t1046", "t1059", "t1190"]):
-            # Extract technique ID
-            import re
-            technique_match = re.search(r't\d{4}', query_lower)
-            if technique_match:
-                technique = technique_match.group()
-                result = self.es_client.search_by_mitre_attack(technique)
-                
-                if result["success"]:
-                    response = f"**MITRE ATT&CK Analysis: {result['mitre_technique']}**\n\n"
-                    response += f"**Technique:** {result['technique_name']}\n"
-                    response += f"**Tactic:** {result['tactic']}\n" 
-                    response += f"**Description:** {result['description']}\n"
-                    response += f"**Index Searched:** {result['index_searched']}\n\n"
-                    response += f"**Found {result['total_hits']} related security events:**\n\n"
-                    
-                    for i, event in enumerate(result["results"][:5], 1):
-                        response += f"**Event {i}:**\n"
-                        # Handle different index schemas
-                        timestamp = event.get('@timestamp') or event.get('timestamp', 'N/A')
-                        response += f"- Time: {timestamp}\n"
-                        
-                        if 'event_type' in event:  # Security events schema
-                            response += f"- Type: {event.get('event_type', 'N/A')}\n"
-                            response += f"- Severity: {event.get('severity', 'N/A')}\n"
-                            response += f"- Source IP: {event.get('source_ip', 'N/A')}\n"
-                            response += f"- Action: {event.get('action', 'N/A')}\n"
-                            response += f"- User: {event.get('username', 'N/A')}\n"
-                        elif 'clientip' in event:  # Kibana logs schema
-                            response += f"- Client IP: {event.get('clientip', 'N/A')}\n"
-                            response += f"- Response Code: {event.get('response', 'N/A')}\n"
-                            response += f"- Request: {event.get('request', 'N/A')[:100]}...\n"
-                            response += f"- Bytes: {event.get('bytes', 'N/A')}\n"
-                        
-                        response += "\n"
-                    
-                    response += f"\n**MITRE ATT&CK Mapping Complete**\n"
-                    response += f"**Next Steps:** Review events for indicators of {result['tactic'].lower()} techniques"
-                    
-                    return response
-                else:
-                    return f"Error in MITRE analysis: {result['error']}"
-            else:
-                return "Please specify a MITRE technique ID (e.g., T1110, T1078, T1046, T1059, T1190)"
-        
-        # Threat Intelligence Summary
-        elif "threat intelligence" in query_lower or "threat landscape" in query_lower or "threat summary" in query_lower:
-            result = self.es_client.get_threat_intelligence_summary()
-            
-            if result["success"]:
-                ti = result["threat_intelligence"]
-                response = f"**Threat Intelligence Summary**\n"
-                response += f"**Index Analyzed:** {result['index_analyzed']}\n"
-                response += f"**Total Events:** {result['total_events']}\n\n"
-                
-                # Adapt response based on data source
-                if "kibana_sample_data_logs" in result['index_analyzed']:
-                    response += "**Web Security Analysis:**\n"
-                    if 'response_codes' in ti:
-                        response += "**HTTP Response Codes:**\n"
-                        for resp in ti["response_codes"]["buckets"][:5]:
-                            status = "SUSPICIOUS" if int(resp['key']) >= 400 else "NORMAL"
-                            response += f"- {resp['key']}: {resp['doc_count']} requests ({status})\n"
-                    
-                    if 'top_ips' in ti:
-                        response += "\n**Top Client IPs:**\n"
-                        for ip in ti["top_ips"]["buckets"][:5]:
-                            response += f"- {ip['key']}: {ip['doc_count']} requests\n"
-                    
-                    if 'suspicious_activity' in ti:
-                        suspicious_count = ti["suspicious_activity"]["doc_count"]
-                        response += f"\n**Suspicious Activity:** {suspicious_count} failed requests detected\n"
-                        if 'by_ip' in ti["suspicious_activity"] and ti["suspicious_activity"]["by_ip"]["buckets"]:
-                            response += "**Top Suspicious IPs:**\n"
-                            for ip in ti["suspicious_activity"]["by_ip"]["buckets"]:
-                                response += f"- {ip['key']}: {ip['doc_count']} failed requests\n"
-                
-                else:
-                    # Security events analysis
-                    if 'threat_landscape' in ti:
-                        response += "**Threat Types:**\n"
-                        for threat in ti["threat_landscape"]["buckets"][:5]:
-                            response += f"- {threat['key']}: {threat['doc_count']} incidents\n"
-                    
-                    if 'severity_distribution' in ti:
-                        response += "\n**Severity Distribution:**\n"
-                        for severity in ti["severity_distribution"]["buckets"]:
-                            response += f"- {severity['key']}: {severity['doc_count']} events\n"
-                    
-                    if 'failed_authentications' in ti:
-                        failed_count = ti["failed_authentications"]["doc_count"]
-                        response += f"\n**Failed Authentication Analysis:**\n"
-                        response += f"Total Failed Logins: {failed_count}\n"
-                        
-                        if 'by_user' in ti["failed_authentications"] and ti["failed_authentications"]["by_user"]["buckets"]:
-                            response += "**Top Targeted Users:**\n"
-                            for user in ti["failed_authentications"]["by_user"]["buckets"]:
-                                response += f"- {user['key']}: {user['doc_count']} failed attempts\n"
-                
-                response += f"\n**Intelligence Summary Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-                
-                return response
-            else:
-                return f"Error generating threat intelligence: {result['error']}"
-        
-        # Security Summary
-        elif "security summary" in query_lower or "indices summary" in query_lower or "overview" in query_lower:
-            result = self.es_client.get_security_summary()
-            
-            if result["success"]:
-                response = "**Security Infrastructure Summary**\n\n"
-                response += f"**Total Security Indices:** {result['total_indices']}\n\n"
-                
-                for index, info in result["indices_summary"].items():
-                    if info.get("status") != "error":
-                        response += f"**{index}:**\n"
-                        response += f"- Total Documents: {info.get('total_documents', 0)}\n"
-                        response += f"- Recent Activity (24h): {info.get('recent_24h', 0)}\n"
-                        response += f"- Status: {info.get('status', 'unknown')}\n\n"
-                
-                return response
-            else:
-                return f"Error getting security summary: {result['error']}"
-        
-        # Continue with existing elasticsearch keywords logic...
-        elasticsearch_keywords = [
-            "show me", "find", "search", "list", "get", "display",
-            "failed login", "login fail", "critical", "high severity",
-            "authentication", "network", "security events", "top 10",
-            "source ip", "recent events", "error", "404", "attack",
-            "suspicious", "traffic", "unusual"
-        ]
-        
-        if any(keyword in user_query.lower() for keyword in elasticsearch_keywords):
-            try:
-                # Execute query with automatic index selection
-                result = self.es_client.execute_security_query(user_query)
-                
-                if not result["success"]:
-                    return f"Elasticsearch Error: {result['error']}\n\nAvailable indices: {', '.join(self.es_client.get_available_indices())}"
-                
-                if result["total_hits"] == 0:
-                    return f"No matching events found in {result.get('index_used', 'selected index')}.\n\nTry queries like:\n- 'Show me failed login attempts'\n- 'Find error responses'\n- 'List suspicious activity'"
-                
-                # Format response based on query type
-                query_type = result.get('query_type', 'general_search')
-                
-                response = f"**{query_type.replace('_', ' ').title()} Results**\n"
-                response += f"**Index:** {result.get('index_used', 'unknown')}\n"
-                response += f"**Found {result['total_hits']} matching events** (showing top 10):\n\n"
-                
-                for i, event in enumerate(result["results"][:10], 1):
-                    response += f"**Event {i}:**\n"
-                    
-                    # Handle different schemas
-                    timestamp = event.get('@timestamp') or event.get('timestamp', 'N/A')
-                    response += f"- Time: {timestamp}\n"
-                    
-                    if 'event_type' in event:  # Security events schema
-                        response += f"- Type: {event.get('event_type', 'N/A')}\n"
-                        response += f"- Severity: {event.get('severity', 'N/A')}\n"
-                        response += f"- Source IP: {event.get('source_ip', 'N/A')}\n"
-                        response += f"- Action: {event.get('action', 'N/A')}\n"
-                        response += f"- User: {event.get('username', 'N/A')}\n"
-                        response += f"- Description: {event.get('description', 'N/A')[:100]}...\n"
-                    elif 'clientip' in event:  # Kibana logs schema  
-                        response += f"- Client IP: {event.get('clientip', 'N/A')}\n"
-                        response += f"- Response Code: {event.get('response', 'N/A')}\n"
-                        response += f"- Request: {event.get('request', 'N/A')[:100]}...\n"
-                        response += f"- User Agent: {event.get('agent', 'N/A')[:50]}...\n"
-                        response += f"- Bytes: {event.get('bytes', 'N/A')}\n"
-                        response += f"- Referer: {event.get('referer', 'N/A')[:50]}...\n"
-                    else:
-                        # Generic handling for unknown schemas
-                        for key, value in list(event.items())[:6]:
-                            if key not in ['@timestamp', 'timestamp']:
-                                response += f"- {key}: {str(value)[:100]}{'...' if len(str(value)) > 100 else ''}\n"
-                    
-                    response += "\n"
-                
-                response += f"**Query executed in {result.get('took', 0)}ms**\n\n"
-                response += f"**Try these advanced queries:**\n"
-                response += f"- 'Show me threat intelligence summary'\n"
-                response += f"- 'Find MITRE T1110 related events'\n"
-                response += f"- 'Get security infrastructure overview'\n"
-                response += f"- 'Analyze MITRE T1190 web attacks'"
-                
-                return response
-                
-            except Exception as e:
-                return f"Error executing Elasticsearch query: {str(e)}"
-        
-        return None  # Use normal Gemini response
-
-    @staticmethod
-    def _concise_instructions():
-        return (
-            "IMPORTANT: If user asks for sample data, tables, or failed logins - ONLY provide the data/table with realistic corporate usernames. "
-            "Do NOT include KQL queries, next steps, recommendations, or additional explanations unless specifically asked. "
-            "For other questions: Respond in 3-4 short bullets, beginner-friendly, avoid jargon."
-        )
-
-    # Keep all your existing helper methods (_generate_realistic_usernames, etc.)
-    @staticmethod
-    def _generate_realistic_usernames(count=15):
-        """Generate realistic corporate usernames following common IT naming conventions"""
-        import random
-        
-        first_names = [
-            "Sarah", "Michael", "Jennifer", "David", "Lisa", "Robert", "Michelle", "James",
-            "Amanda", "Christopher", "Jessica", "Matthew", "Ashley", "Daniel", "Emily", "Joseph"
-        ]
-        
-        last_names = [
-            "Anderson", "Johnson", "Williams", "Brown", "Miller", "Davis", "Garcia", "Rodriguez",
-            "Wilson", "Martinez", "Taylor", "Moore", "Jackson", "Martin", "Lee", "Thompson"
-        ]
-        
-        usernames = []
-        for i in range(count):
-            first = random.choice(first_names)
-            last = random.choice(last_names)
-            
-            patterns = [
-                f"{first.lower()}.{last.lower()}",
-                f"{first[0].lower()}{last.lower()}",
-                f"{first.lower()}{last[0].lower()}"
-            ]
-            
-            username = random.choice(patterns)
-            while username in usernames:
-                username = random.choice(patterns) + str(random.randint(1, 99))
-            
-            usernames.append(username)
-        
-        return usernames
-
-    def insert_help_message(self):
-        """Insert a comprehensive help message into the chat"""
-        if ELASTICSEARCH_AVAILABLE and self.es_client and self.es_client.test_connection():
-            # Get available indices for help message
-            indices = self.es_client.get_available_indices()
-            indices_text = ", ".join(indices) if indices else "None detected"
-            
-            help_content = f"""
-**SIEM Assistant - Complete Guide with Elasticsearch Integration**
-
-**Connected Indices:** {indices_text}
-
-**Real Data Queries (Powered by Elasticsearch):**
-- "Show me failed login attempts" - Analyze authentication failures
-- "Find critical severity events" - View high-priority incidents  
-- "List error responses" - Web security analysis
-- "Search for suspicious activity" - Threat detection
-- "Get threat intelligence summary" - Comprehensive threat landscape
-- "Show me security infrastructure overview" - Multi-index analysis
-
-**MITRE ATT&CK Integration:**
-- "Find MITRE T1110 events" - Brute force attacks
-- "Search for T1078 techniques" - Valid account abuse  
-- "Analyze T1190 web attacks" - Public-facing app exploits
-- "Show T1046 network scans" - Network reconnaissance
-
-**Advanced Analytics:**
-- "Get threat landscape analysis" - Multi-dimensional threat view
-- "Show attack timeline" - Temporal analysis
-- "List top attackers" - Source IP analysis
-- "Analyze failed authentication patterns" - User behavior analysis
-
-**Try these example queries:**
-- "Show me recent suspicious web traffic"
-- "Find authentication failures in last 24 hours" 
-- "Get MITRE attack technique summary"
-- "Analyze security events by severity"
-            """
-        else:
-            help_content = """
-**SIEM Assistant - Complete Guide**
-
-**Security Analysis**: Investigate incidents and hunt basic anomalies
-**Query Generation**: KQL, ES DSL, SPL, SQL with explanations
-**Alert Triage**: Prioritize, suggest actions, auto-responses
-**Log Analysis**: Parse logs, spot patterns and quick indicators
-**Threat Intel**: IOC checks and brief context
-
-**Elasticsearch Integration**: Currently unavailable. Please ensure Elasticsearch is running.
-
-Try: "Show me yesterday's top 10 failed login attempts"
-            """
-        
-        self.chat_manager.add_message("assistant", help_content)
-        st.rerun()
-
-    # Keep all your existing render methods (render_floating_buttons, render_chat, etc.)
     def render_floating_buttons(self):
-        """Render floating feature buttons above chat input"""
+        """Render floating feature buttons above chat input."""
         st.markdown("""
         <style>
         .floating-container {
@@ -371,90 +64,416 @@ Try: "Show me yesterday's top 10 failed login attempts"
         }
         </style>
         """, unsafe_allow_html=True)
-        
+
         st.markdown('<div class="floating-container">', unsafe_allow_html=True)
         st.markdown('<h4>Quick Actions</h4>', unsafe_allow_html=True)
-        
+
         col1, col2, col3, col4 = st.columns([1, 1, 1, 1])
-        
         with col1:
-            if st.button("Alert Triage", key="proactive_btn_main"):
-                st.session_state.show_proactive_modal = True
-        
+            if st.button("Alert Triage", key="alert_triage_btn", use_container_width=True):
+                self.chat_manager.add_message("user", "Show me recent high-severity security alerts from Elasticsearch")
+                st.session_state.pending_response = True
+                st.rerun()
         with col2:
-            if st.button("Query Builder", key="query_btn_main"):
-                st.session_state.show_query_modal = True
-        
+            if st.button("Query Builder", key="query_builder_btn", use_container_width=True):
+                self.chat_manager.add_message("user", "Teach me how to build a KQL query for detecting failed login attempts. Include syntax, best practices, and example query.")
+                st.session_state.pending_response = True
+                st.rerun()
         with col3:
-            if st.button("Threat Intel", key="intel_btn_main"):
-                self.chat_manager.add_message("user", "Show me threat intelligence summary")
+            if st.button("Threat Intel", key="threat_intel_btn", use_container_width=True):
+                self.chat_manager.add_message("user", "Show me threat intelligence summary from Elasticsearch")
+                st.session_state.pending_response = True
                 st.rerun()
-        
         with col4:
-            if st.button("MITRE Analysis", key="mitre_btn_main"):
-                self.chat_manager.add_message("user", "Find MITRE T1110 related events")
+            if st.button("MITRE Analysis", key="mitre_analysis_btn", use_container_width=True):
+                self.chat_manager.add_message("user", "Find MITRE T1110 related events in Elasticsearch")
+                st.session_state.pending_response = True
                 st.rerun()
-        
         st.markdown('</div>', unsafe_allow_html=True)
 
-    def render_chat(self):
-        """Main chat interface with enhanced Elasticsearch integration"""
-        st.markdown('<div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 15px; padding: 20px; margin: 10px 0;"><h2 style="color: white; text-align: center; margin-bottom: 0;">SIEM Security Assistant</h2></div>', unsafe_allow_html=True)
+    def _is_educational_query(self, query: str) -> bool:
+        """Determine if query is asking for help/learning vs actual data retrieval"""
+        query_lower = query.lower()
         
-        # Show connection status
-        if ELASTICSEARCH_AVAILABLE and self.es_client and self.es_client.test_connection():
-            indices = self.es_client.get_available_indices()
-            st.success(f"Connected to Elasticsearch - {len(indices)} security indices available")
-        else:
-            st.warning("Elasticsearch not connected - using simulated responses")
+        educational_keywords = [
+            "how to", "teach me", "explain", "what is", "help me build",
+            "help me write", "help me create", "show me how", "guide me",
+            "tutorial", "learn", "understand", "best practice", "example of",
+            "how can i", "how do i", "walk me through", "step by step"
+        ]
+        
+        return any(keyword in query_lower for keyword in educational_keywords)
+
+    def _generate_response(self, prompt: str, es_connected: bool) -> str:
+        """Generate response from either Elasticsearch or Gemini"""
+        response = None
         
         try:
-            messages = self.chat_manager.get_current_messages()
-            
-            for i, message in enumerate(messages):
-                with st.chat_message(message["role"]):
-                    if i > 0:
-                        timestamp = datetime.now().strftime('%H:%M')
-                        role_name = "Assistant" if message["role"] == "assistant" else "You"
-                        st.markdown(f'<small style="color: #666;">{role_name} • {timestamp}</small>', unsafe_allow_html=True)
-                    
-                    st.write(message["content"])
+            # Check if this is an educational query - always use Gemini for these
+            if self._is_educational_query(prompt):
+                logger.info("Detected educational query - using Gemini")
+                
+                siem_context = """
+You are an expert SIEM security instructor helping analysts learn security analysis skills.
+Focus on teaching concepts, query syntax, best practices, and providing clear examples.
+When asked about building queries, provide:
+1. Complete, working query examples
+2. Explanation of each component
+3. Best practices and common pitfalls
+4. Variations for different scenarios
 
-            self.render_floating_buttons()
+Be thorough but clear. Use code blocks for queries.
+"""
+                response = self.gemini_client.generate_response(prompt, siem_context)
+                return response if response and response.strip() else "Unable to generate educational content. Please try again."
             
-            if prompt := st.chat_input("Ask for security insights, threat analysis, or MITRE ATT&CK queries..."):
-                self.chat_manager.add_message("user", prompt)
-                
-                with st.spinner("Analyzing your security query..."):
-                    try:
-                        # First, try Elasticsearch query
-                        es_response = self.handle_elasticsearch_query(prompt)
-                        
-                        if es_response:
-                            self.chat_manager.add_message("assistant", es_response)
-                        else:
-                            # Use normal Gemini response
-                            siem_context = """
-                            You are an expert SIEM assistant with deep knowledge of:
-                            - Security Operations Center (SOC) workflows
-                            - Threat detection and incident response
-                            - MITRE ATT&CK framework and threat intelligence
-                            - Log analysis and forensic investigation
-                            - Security query languages (KQL, DSL, SPL)
-                            
-                            Provide actionable, technical guidance for security professionals.
-                            Keep responses focused and avoid unnecessary explanations.
-                            """
-                            
-                            response = self.gemini_client.generate_response(prompt, siem_context)
-                            self.chat_manager.add_message("assistant", response)
-                            
-                    except Exception as e:
-                        error_response = "I encountered an error processing your request. Please check your connection and try again."
-                        self.chat_manager.add_message("assistant", error_response)
-                        st.error(f"Debug info: {str(e)}")
-                
-                st.rerun()
-                
+            # Not educational - try Elasticsearch for data queries
+            if es_connected and self.es_client:
+                logger.info("Trying Elasticsearch for data query...")
+                es_response = self.handle_elasticsearch_query(prompt)
+                if es_response and es_response.strip():
+                    logger.info(f"ES response: {len(es_response)} chars")
+                    return es_response
+            
+            # Fallback to Gemini for general queries
+            logger.info("Using Gemini AI for general query...")
+            
+            siem_context = """
+You are an expert SIEM security assistant helping analysts with:
+- Security event analysis and threat detection
+- MITRE ATT&CK framework and tactics
+- Query building (KQL, Elasticsearch DSL, SPL)
+- Incident response and log analysis
+- Security best practices and SOC workflows
+
+Provide clear, actionable, technical guidance.
+Keep responses focused and practical.
+"""
+            
+            response = self.gemini_client.generate_response(prompt, siem_context)
+            logger.info(f"Gemini response: {len(response) if response else 0} chars")
+            
+            # Validate response
+            if not response or not response.strip():
+                logger.error("Empty response from both ES and Gemini")
+                response = (
+                    "Unable to generate response\n\n"
+                    "Troubleshooting steps:\n"
+                    "1. Check your GOOGLE_API_KEY in .env file\n"
+                    "2. Verify Gemini API quota and billing\n"
+                    "3. Try a different question\n"
+                    "4. Check terminal logs for detailed errors\n\n"
+                    "Example queries:\n"
+                    "- What is a brute force attack?\n"
+                    "- Help me write a KQL query\n"
+                    "- Explain MITRE ATT&CK framework"
+                )
+            
+            return response
+            
         except Exception as e:
-            st.error(f"Error in chat interface: {str(e)}")
+            logger.error(f"Error generating response: {str(e)}", exc_info=True)
+            return (
+                f"Error processing your request\n\n"
+                f"``````\n\n"
+                f"Please try:\n"
+                f"- Rephrasing your question\n"
+                f"- Using simpler terminology\n"
+                f"- Checking the terminal logs"
+            )
+
+    def render_chat(self):
+        """Main chat interface with enhanced error handling"""
+        st.markdown('<div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 15px; padding: 20px; margin: 10px 0;"><h2 style="color: white; text-align: center; margin-bottom: 0;">SIEM Security Assistant</h2></div>', unsafe_allow_html=True)
+
+        # Connection status
+        es_connected = False
+        if ELASTICSEARCH_AVAILABLE and self.es_client:
+            try:
+                es_connected = self.es_client.test_connection()
+                if es_connected:
+                    indices = self.es_client.get_available_indices()
+                    st.success(f"Elasticsearch: {len(indices)} indices ready")
+                else:
+                    st.warning("Elasticsearch: Not connected")
+            except Exception as e:
+                st.warning(f"Elasticsearch unavailable")
+                logger.warning(f"ES check failed: {str(e)}")
+        else:
+            st.info("Running in AI-only mode (Elasticsearch disabled)")
+
+        # Test Gemini connection once
+        if "gemini_tested" not in st.session_state:
+            with st.spinner("Testing AI connection..."):
+                try:
+                    if self.gemini_client.test_connection():
+                        st.session_state.gemini_tested = True
+                        st.success("Gemini AI: Connected")
+                    else:
+                        st.session_state.gemini_tested = False
+                        st.error("Gemini AI: Connection failed")
+                except Exception as e:
+                    st.session_state.gemini_tested = False
+                    st.error(f"Gemini error: {str(e)[:80]}")
+
+        try:
+            # Get and display messages
+            messages = self.chat_manager.get_current_messages()
+            logger.info(f"Rendering {len(messages)} messages")
+            
+            if not messages:
+                logger.warning("No messages in current session!")
+                st.info("Start a conversation by typing a question below or click a Quick Action button.")
+            
+            # Display each message
+            for i, message in enumerate(messages):
+                role = message.get("role", "assistant")
+                content = message.get("content", "")
+                
+                with st.chat_message(role):
+                    if i > 0:
+                        timestamp = message.get("timestamp", datetime.now())
+                        if isinstance(timestamp, datetime):
+                            time_str = timestamp.strftime('%H:%M')
+                        else:
+                            time_str = datetime.now().strftime('%H:%M')
+                        
+                        role_name = "Assistant" if role == "assistant" else "You"
+                        st.markdown(f'<small style="color: #888;">{role_name} • {time_str}</small>', unsafe_allow_html=True)
+                    
+                    # Display content
+                    if content and content.strip():
+                        st.markdown(content)
+                    else:
+                        st.warning("Empty message")
+                        logger.warning(f"Empty message at index {i}")
+
+            # Render action buttons
+            self.render_floating_buttons()
+
+            # Check if we need to generate a response from button click
+            if st.session_state.get("pending_response", False):
+                logger.info("Processing pending response from button click")
+                st.session_state.pending_response = False
+                
+                # Get the last user message
+                if messages and messages[-1]["role"] == "user":
+                    prompt = messages[-1]["content"]
+                    logger.info(f"Generating response for: {prompt[:50]}...")
+                    
+                    with st.spinner("Analyzing your query..."):
+                        response = self._generate_response(prompt, es_connected)
+                        self.chat_manager.add_message("assistant", response)
+                        logger.info("Assistant response added to chat")
+                    
+                    st.rerun()
+
+            # Handle new input from chat box
+            if prompt := st.chat_input("Ask about security events, threats, MITRE techniques, or query building..."):
+                logger.info(f"New prompt received: {prompt[:50]}...")
+                
+                # Add user message immediately
+                self.chat_manager.add_message("user", prompt)
+                logger.info("User message added to chat")
+                
+                # Generate response
+                with st.spinner("Analyzing your query..."):
+                    response = self._generate_response(prompt, es_connected)
+                    self.chat_manager.add_message("assistant", response)
+                    logger.info("Assistant response added to chat")
+                
+                # Force refresh to show new messages
+                logger.info("Triggering UI refresh...")
+                st.rerun()
+
+        except Exception as e:
+            st.error(f"Critical error: {str(e)}")
+            logger.error(f"render_chat error: {str(e)}", exc_info=True)
+            st.info("Please refresh the page (F5) if the issue persists.")
+            
+            # Show debug info in development mode
+            if os.getenv("DEBUG_MODE", "false").lower() == "true":
+                st.exception(e)
+
+    def handle_elasticsearch_query(self, user_query: str):
+        """Enhanced ES query handler; returns None if not an ES query."""
+        if not ELASTICSEARCH_AVAILABLE or not self.es_client:
+            logger.info("Elasticsearch not available.")
+            return None
+
+        try:
+            if not self.es_client.test_connection():
+                logger.warning("Elasticsearch connection failed.")
+                return None
+        except Exception as e:
+            logger.error(f"ES test error: {str(e)}")
+            return None
+
+        query_lower = user_query.lower()
+
+        try:
+            # MITRE ATT&CK queries
+            if "mitre" in query_lower or any(t in query_lower for t in ["t1110", "t1078", "t1046", "t1059", "t1190"]):
+                import re
+                technique_match = re.search(r't\d{4}', query_lower)
+                if technique_match:
+                    try:
+                        technique = technique_match.group()
+                        result = self.es_client.search_by_mitre_attack(technique)
+                        if result.get("success"):
+                            return self._format_mitre_response(result)
+                        else:
+                            return f"Error: {result.get('error', 'Unknown')}"
+                    except Exception as e:
+                        logger.error(f"MITRE query error: {str(e)}")
+                        return f"Error processing MITRE query: {str(e)[:100]}"
+
+                return "Please specify a MITRE technique ID (e.g. T1110, T1078, T1046, T1059, T1190)"
+
+            # Threat Intelligence Summary
+            elif "threat intelligence" in query_lower or "threat landscape" in query_lower or "threat summary" in query_lower:
+                try:
+                    result = self.es_client.get_threat_intelligence_summary()
+                    if result.get("success"):
+                        return self._format_threat_intel_response(result)
+                    else:
+                        return f"Error: {result.get('error', 'Unknown')}"
+                except Exception as e:
+                    logger.error(f"TI query error: {str(e)}")
+                    return f"Error processing Threat Intelligence query: {str(e)[:100]}"
+
+            # Security Summary
+            elif "security summary" in query_lower or "indices summary" in query_lower or "overview" in query_lower:
+                try:
+                    result = self.es_client.get_security_summary()
+                    if result.get("success"):
+                        return self._format_security_summary(result)
+                    else:
+                        return f"Error: {result.get('error', 'Unknown')}"
+                except Exception as e:
+                    logger.error(f"Security summary query error: {str(e)}")
+                    return f"Error processing Security Summary: {str(e)[:100]}"
+
+            # Data retrieval keywords - only trigger for explicit data requests
+            data_retrieval_keywords = [
+                "show me", "find", "search", "list", "get", "display",
+                "failed login", "login fail", "critical", "high severity",
+                "authentication", "network", "security events", "top 10",
+                "source ip", "recent events", "error", "404", "attack",
+                "suspicious", "traffic", "unusual", "alert"
+            ]
+
+            if any(keyword in query_lower for keyword in data_retrieval_keywords):
+                try:
+                    result = self.es_client.execute_security_query(user_query)
+                    if not result.get("success"):
+                        indices = self.es_client.get_available_indices()
+                        return f"Elasticsearch Error: {result.get('error', 'Unknown')}\nAvailable indices: {', '.join(indices)}"
+
+                    if result.get("total_hits", 0) == 0:
+                        return ("No matching events found.\nTry queries like:\n"
+                                "- Show me failed login attempts\n"
+                                "- Find error responses\n"
+                                "- List suspicious activity")
+
+                    return self._format_es_results(result)
+                except Exception as e:
+                    logger.error(f"General ES query error: {str(e)}")
+                    return f"Error executing ES query: {str(e)[:100]}"
+
+        except Exception as e:
+            logger.error(f"ES query error outer: {str(e)}")
+            return None
+
+        return None
+
+    def _format_mitre_response(self, result: dict) -> str:
+        response = f"**MITRE ATT&CK: {result['mitre_technique']}**\n\n"
+        response += f"**Technique:** {result.get('technique_name', 'Unknown')}\n"
+        response += f"**Tactic:** {result.get('tactic', 'Unknown')}\n"
+        response += f"**Description:** {result.get('description', 'No description available')}\n"
+        response += f"**Index:** {result.get('index_searched', 'N/A')}\n\n"
+        response += f"**Found {result.get('total_hits', 0)} related events:**\n\n"
+        
+        for i, event in enumerate(result.get("results", [])[:5], 1):
+            timestamp = event.get('@timestamp', event.get('timestamp', 'N/A'))
+            response += f"**Event {i}:**\n"
+            response += f"- Time: {timestamp}\n"
+            response += f"- Severity: {event.get('severity', 'N/A')}\n"
+            response += f"- Source IP: {event.get('source_ip', 'N/A')}\n"
+            response += f"- Action: {event.get('action', 'N/A')}\n\n"
+        
+        return response
+
+    def _format_threat_intel_response(self, result: dict) -> str:
+        ti = result.get("threat_intelligence", {})
+        response = f"**Threat Intelligence Summary**\n\n"
+        response += f"**Index:** {result.get('index_analyzed', 'N/A')}\n"
+        response += f"**Total Events:** {result.get('total_events', 0):,}\n\n"
+        
+        if 'threat_landscape' in ti:
+            response += "**Top Threat Types:**\n"
+            for threat in ti["threat_landscape"].get("buckets", [])[:5]:
+                response += f"- {threat['key']}: {threat['doc_count']:,} incidents\n"
+        
+        if 'severity_distribution' in ti:
+            response += "\n**Severity Distribution:**\n"
+            for severity in ti["severity_distribution"].get("buckets", []):
+                response += f"- {severity['key']}: {severity['doc_count']:,} events\n"
+        
+        if 'failed_authentications' in ti:
+            failed_count = ti["failed_authentications"].get("doc_count", 0)
+            if failed_count > 0:
+                response += f"\n**Failed Authentication Analysis:**\n"
+                response += f"Total Failed Logins: {failed_count:,}\n"
+                if 'by_user' in ti["failed_authentications"]:
+                    response += "\n**Top Targeted Users:**\n"
+                    for user in ti["failed_authentications"]["by_user"].get("buckets", [])[:5]:
+                        response += f"- {user['key']}: {user['doc_count']:,} failed attempts\n"
+        
+        return response
+
+    def _format_security_summary(self, result: dict) -> str:
+        response = "**Security Infrastructure Summary**\n\n"
+        response += f"**Total Security Indices:** {result.get('total_indices', 0)}\n\n"
+        
+        for index, info in result.get("indices_summary", {}).items():
+            if info.get("status") != "error":
+                response += f"**{index}:**\n"
+                response += f"- Total Documents: {info.get('total_documents', 0):,}\n"
+                response += f"- Recent Activity (24h): {info.get('recent_24h', 0):,}\n"
+                response += f"- Status: {info.get('status', 'unknown').upper()}\n\n"
+        
+        return response
+
+    def _format_es_results(self, result: dict) -> str:
+        query_type = result.get('query_type', 'General Search')
+        response = f"**{query_type.replace('_', ' ').title()}**\n\n"
+        response += f"**Index:** {result.get('index_used', 'N/A')}\n"
+        response += f"**Found {result.get('total_hits', 0):,} events** (showing top 10)\n\n"
+        
+        for i, event in enumerate(result.get("results", [])[:10], 1):
+            response += f"**Event {i}:**\n"
+            timestamp = event.get('@timestamp', event.get('timestamp', 'N/A'))
+            response += f"- Time: {timestamp}\n"
+            
+            # Handle different schemas
+            if 'event_type' in event:
+                response += f"- Type: {event.get('event_type', 'N/A')}\n"
+                response += f"- Severity: {event.get('severity', 'N/A')}\n"
+                response += f"- Source IP: {event.get('source_ip', 'N/A')}\n"
+                response += f"- User: {event.get('username', 'N/A')}\n"
+            elif 'clientip' in event:
+                response += f"- Client IP: {event.get('clientip', 'N/A')}\n"
+                response += f"- Response: {event.get('response', 'N/A')}\n"
+                response += f"- Request: {event.get('request', 'N/A')[:80]}...\n"
+            else:
+                # Generic handling
+                for key, value in list(event.items())[:5]:
+                    if key not in ['@timestamp', 'timestamp']:
+                        response += f"- {key}: {str(value)[:80]}\n"
+            
+            response += "\n"
+        
+        response += f"\n**Query Time:** {result.get('took', 0)}ms\n"
+        return response
